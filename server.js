@@ -6,10 +6,14 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// اتصال به دیتابیس
-mongoose.connect(process.env.MONGO_URL);
+const MONGO_URL = process.env.MONGO_URL;
+console.log('Connecting to MongoDB...');
+console.log('MONGO_URL exists:', !!MONGO_URL);
 
-// مدل کاربر
+mongoose.connect(MONGO_URL)
+  .then(() => console.log('MongoDB Connected!'))
+  .catch(err => console.log('MongoDB Error:', err));
+
 const User = mongoose.model('User', {
   telegramId: { type: String, unique: true },
   username: String,
@@ -20,97 +24,78 @@ const User = mongoose.model('User', {
   miningLevel: { type: Number, default: 1 }
 });
 
-// گرفتن یا ساختن کاربر
 app.post('/api/user', async (req, res) => {
-  const { telegramId, username } = req.body;
-  
-  let user = await User.findOne({ telegramId });
-  
-  if (!user) {
-    user = await User.create({ telegramId, username });
+  try {
+    const { telegramId, username } = req.body;
+    let user = await User.findOne({ telegramId });
+    if (!user) {
+      user = await User.create({ telegramId, username });
+    }
+    const now = new Date();
+    const secondsAway = (now - user.lastSeen) / 1000;
+    const earned = Math.floor(secondsAway * 0.05 * user.miningLevel);
+    if (earned > 0) user.coins += Math.min(earned, 10000);
+    user.lastSeen = now;
+    await user.save();
+    res.json(user);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  
-  // محاسبه سکه‌های مایننگ از آخرین بازدید
-  const now = new Date();
-  const secondsAway = (now - user.lastSeen) / 1000;
-  const miningRate = 0.05 * user.miningLevel;
-  const earned = Math.floor(secondsAway * miningRate);
-  
-  if (earned > 0) {
-    user.coins += Math.min(earned, 10000); // حداکثر ۱۰۰۰۰ سکه آفلاین
-  }
-  
-  user.lastSeen = now;
-  await user.save();
-  
-  res.json(user);
 });
 
-// ذخیره سکه بعد از ضربه
 app.post('/api/tap', async (req, res) => {
-  const { telegramId, amount } = req.body;
-  
-  const user = await User.findOne({ telegramId });
-  if (!user) return res.status(404).json({ error: 'User not found' });
-  
-  user.coins += amount;
-  user.lastSeen = new Date();
-  await user.save();
-  
-  res.json({ coins: user.coins });
-});
-
-// ذخیره انرژی
-app.post('/api/energy', async (req, res) => {
-  const { telegramId, energy } = req.body;
-  
-  const user = await User.findOne({ telegramId });
-  if (!user) return res.status(404).json({ error: 'User not found' });
-  
-  user.energy = energy;
-  await user.save();
-  
-  res.json({ energy: user.energy });
-});
-
-// لیدربورد
-app.get('/api/leaderboard', async (req, res) => {
-  const users = await User.find()
-    .sort({ coins: -1 })
-    .limit(20)
-    .select('username coins');
-  res.json(users);
-});
-
-// ارجاع دوست
-app.post('/api/refer', async (req, res) => {
-  const { referrerId, newUserId } = req.body;
-  
-  const referrer = await User.findOne({ telegramId: referrerId });
-  if (!referrer) return res.status(404).json({ error: 'Not found' });
-  
-  if (!referrer.friends.includes(newUserId)) {
-    referrer.friends.push(newUserId);
-    referrer.coins += 500; // جایزه ارجاع
-    await referrer.save();
+  try {
+    const { telegramId, amount } = req.body;
+    const user = await User.findOne({ telegramId });
+    if (!user) return res.status(404).json({ error: 'Not found' });
+    user.coins += amount;
+    user.lastSeen = new Date();
+    await user.save();
+    res.json({ coins: user.coins });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
-  
-  res.json({ coins: referrer.coins });
 });
 
-// خرید ارتقاء مایننگ
+app.get('/api/leaderboard', async (req, res) => {
+  try {
+    const users = await User.find().sort({ coins: -1 }).limit(20).select('username coins');
+    res.json(users);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/refer', async (req, res) => {
+  try {
+    const { referrerId, newUserId } = req.body;
+    const referrer = await User.findOne({ telegramId: referrerId });
+    if (!referrer) return res.status(404).json({ error: 'Not found' });
+    if (!referrer.friends.includes(newUserId)) {
+      referrer.friends.push(newUserId);
+      referrer.coins += 500;
+      await referrer.save();
+    }
+    res.json({ coins: referrer.coins });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/upgrade', async (req, res) => {
-  const { telegramId, cost } = req.body;
-  
-  const user = await User.findOne({ telegramId });
-  if (!user) return res.status(404).json({ error: 'Not found' });
-  if (user.coins < cost) return res.status(400).json({ error: 'Not enough coins' });
-  
-  user.coins -= cost;
-  user.miningLevel += 1;
-  await user.save();
-  
-  res.json({ coins: user.coins, miningLevel: user.miningLevel });
+  try {
+    const { telegramId, cost } = req.body;
+    const user = await User.findOne({ telegramId });
+    if (!user) return res.status(404).json({ error: 'Not found' });
+    if (user.coins < cost) return res.status(400).json({ error: 'Not enough coins' });
+    user.coins -= cost;
+    user.miningLevel += 1;
+    await user.save();
+    res.json({ coins: user.coins, miningLevel: user.miningLevel });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
-app.listen(3000, () => console.log('Server running on port 3000'));
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log('Server running on port', PORT));
